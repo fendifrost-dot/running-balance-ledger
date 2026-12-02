@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Plus, Trash2 } from "lucide-react";
+import { useServerFn } from "@tanstack/react-start";
+import { Loader2, Plus, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   computeLedger,
@@ -12,6 +13,8 @@ import {
   saveLedgerState,
   type LedgerState,
 } from "@/lib/ledger";
+import { parseCsvStatement, type ParsedStatement } from "@/lib/statement-parser";
+import { parseStatementWithAI } from "@/lib/statement.functions";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -43,7 +46,11 @@ function Index() {
   const [newDeposit, setNewDeposit] = useState("");
   const [newWithdrawal, setNewWithdrawal] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const itemInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const parseWithAI = useServerFn(parseStatementWithAI);
 
   useEffect(() => {
     const loaded = loadLedgerState();
@@ -135,16 +142,145 @@ function Index() {
     itemInputRef.current?.focus();
   };
 
+  const applyParsedStatement = (parsed: ParsedStatement, fileName: string) => {
+    if (parsed.transactions.length === 0) {
+      setUploadStatus({ kind: "error", text: `No transactions found in ${fileName}.` });
+      return;
+    }
+    const stamp = Date.now();
+    const imported = parsed.transactions.map((tx, idx) => ({
+      id: `tx-${stamp}-${idx}`,
+      item: tx.item,
+      deposit: tx.deposit,
+      withdrawal: tx.withdrawal,
+    }));
+    setState((prev) => ({
+      startingBalance: parsed.startingBalance !== null ? parsed.startingBalance : prev.startingBalance,
+      transactions: imported,
+    }));
+    if (parsed.startingBalance !== null) {
+      setStartingInput(parsed.startingBalance.toFixed(2));
+      setStartingError(null);
+    }
+    setUploadStatus({
+      kind: "ok",
+      text: `Imported ${imported.length} transaction${imported.length === 1 ? "" : "s"} from ${fileName}.`,
+    });
+  };
+
+  const handleStatementUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadStatus({ kind: "error", text: "Statement file must be 10 MB or smaller." });
+      return;
+    }
+
+    setUploading(true);
+    setUploadStatus(null);
+
+    try {
+      const lowerName = file.name.toLowerCase();
+      const isTabular = lowerName.endsWith(".csv") || lowerName.endsWith(".tsv") || file.type === "text/csv";
+
+      if (isTabular) {
+        const text = await file.text();
+        const localParsed = parseCsvStatement(text);
+        if (localParsed.transactions.length > 0) {
+          applyParsedStatement(localParsed, file.name);
+          return;
+        }
+        const aiResult = await parseWithAI({
+          data: { fileName: file.name, mimeType: file.type || "text/csv", textContent: text },
+        });
+        if (!aiResult.ok) {
+          setUploadStatus({ kind: "error", text: aiResult.error });
+          return;
+        }
+        applyParsedStatement(aiResult.data, file.name);
+        return;
+      }
+
+      const isText = lowerName.endsWith(".txt") || file.type === "text/plain";
+      if (isText) {
+        const text = await file.text();
+        const aiResult = await parseWithAI({
+          data: { fileName: file.name, mimeType: "text/plain", textContent: text },
+        });
+        if (!aiResult.ok) {
+          setUploadStatus({ kind: "error", text: aiResult.error });
+          return;
+        }
+        applyParsedStatement(aiResult.data, file.name);
+        return;
+      }
+
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(new Error("Failed to read file"));
+        reader.readAsDataURL(file);
+      });
+
+      const mimeType = file.type || (lowerName.endsWith(".pdf") ? "application/pdf" : "image/png");
+      const aiResult = await parseWithAI({
+        data: { fileName: file.name, mimeType, dataUrl },
+      });
+      if (!aiResult.ok) {
+        setUploadStatus({ kind: "error", text: aiResult.error });
+        return;
+      }
+      applyParsedStatement(aiResult.data, file.name);
+    } catch {
+      setUploadStatus({ kind: "error", text: "Could not read that statement file. Please try again." });
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <main className="min-h-screen bg-background px-4 py-6 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-4xl space-y-5">
-        <header className="flex flex-col gap-1 border-b border-border pb-4 sm:flex-row sm:items-end sm:justify-between">
+        <header className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-foreground">ClearLedger</h1>
             <p className="text-sm text-muted-foreground">Bank-style running balance calculator</p>
           </div>
-          <p className="text-xs text-muted-foreground">Click any item or amount to edit live</p>
+          <div className="flex items-center gap-3">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,.tsv,.pdf,.png,.jpg,.jpeg,.webp,.txt"
+              onChange={handleStatementUpload}
+              aria-label="Upload bank statement"
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
+            >
+              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+              {uploading ? "Reading statement…" : "Upload Statement"}
+            </button>
+          </div>
         </header>
+
+        {uploadStatus && (
+          <p
+            role="status"
+            className={`rounded-md border px-3.5 py-2 text-sm ${
+              uploadStatus.kind === "error"
+                ? "border-destructive/30 bg-withdrawal-muted text-destructive"
+                : "border-deposit/30 bg-deposit-muted text-deposit"
+            }`}
+          >
+            {uploadStatus.text}
+          </p>
+        )}
 
         <section aria-label="Account summary" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="rounded-lg border border-border bg-card p-4">
