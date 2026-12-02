@@ -42,6 +42,7 @@ function Index() {
   const [startingInput, setStartingInput] = useState(() => DEFAULT_LEDGER_STATE.startingBalance.toFixed(2));
   const [startingError, setStartingError] = useState<string | null>(null);
 
+  const [amountDrafts, setAmountDrafts] = useState<Record<string, string>>({});
   const [newItem, setNewItem] = useState("");
   const [newDeposit, setNewDeposit] = useState("");
   const [newWithdrawal, setNewWithdrawal] = useState("");
@@ -89,6 +90,13 @@ function Index() {
       ...prev,
       transactions: prev.transactions.map((tx) => (tx.id === id ? { ...tx, item } : tx)),
     }));
+  };
+
+  const shownAmount = (id: string, field: "deposit" | "withdrawal", value: number) => {
+    const key = `${id}:${field}`;
+    return Object.prototype.hasOwnProperty.call(amountDrafts, key)
+      ? amountDrafts[key]!
+      : formatInputNumber(value);
   };
 
   const updateAmount = (id: string, field: "deposit" | "withdrawal", raw: string) => {
@@ -282,7 +290,7 @@ function Index() {
           </p>
         )}
 
-        <section aria-label="Account summary" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <section aria-label="Account summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div className="rounded-lg border border-border bg-card p-4">
             <label htmlFor="starting-balance" className="block text-xs font-medium uppercase tracking-wider text-muted-foreground">
               Starting Balance
@@ -309,6 +317,15 @@ function Index() {
             </span>
             <output data-testid="deposits-total" className="font-ledger mt-1.5 block text-2xl font-semibold text-deposit">
               +{formatCurrency(summary.depositsTotal)}
+            </output>
+          </div>
+
+          <div className="rounded-lg border border-border bg-card p-4">
+            <span className="block text-xs font-medium uppercase tracking-wider text-muted-foreground">
+              Withdrawals Total
+            </span>
+            <output data-testid="withdrawals-total" className="font-ledger mt-1.5 block text-2xl font-semibold text-withdrawal">
+              −{formatCurrency(summary.withdrawalsTotal)}
             </output>
           </div>
 
@@ -358,26 +375,52 @@ function Index() {
                     <label className="flex flex-col sm:block">
                       <span className="text-[11px] text-muted-foreground sm:hidden">Deposit</span>
                       <input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         placeholder="0.00"
                         aria-label={`Deposit for ${row.item}`}
-                        value={formatInputNumber(row.deposit)}
-                        onChange={(e) => updateAmount(row.id, "deposit", e.target.value)}
+                        value={shownAmount(row.id, "deposit", row.deposit)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setAmountDrafts((prev) => ({ ...prev, [`${row.id}:deposit`]: raw }));
+                          updateAmount(row.id, "deposit", raw);
+                        }}
+                        onBlur={() => {
+                          const key = `${row.id}:deposit`;
+                          const raw = amountDrafts[key];
+                          if (raw !== undefined) updateAmount(row.id, "deposit", raw);
+                          setAmountDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[key];
+                            return next;
+                          });
+                        }}
                         className="font-ledger w-full rounded px-2 py-1 text-right text-sm text-deposit outline-none placeholder:text-muted-foreground/40 focus:bg-deposit-muted"
                       />
                     </label>
                     <label className="flex flex-col sm:block">
                       <span className="text-[11px] text-muted-foreground sm:hidden">Withdrawal</span>
                       <input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         placeholder="0.00"
                         aria-label={`Withdrawal for ${row.item}`}
-                        value={formatInputNumber(row.withdrawal)}
-                        onChange={(e) => updateAmount(row.id, "withdrawal", e.target.value)}
+                        value={shownAmount(row.id, "withdrawal", row.withdrawal)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setAmountDrafts((prev) => ({ ...prev, [`${row.id}:withdrawal`]: raw }));
+                          updateAmount(row.id, "withdrawal", raw);
+                        }}
+                        onBlur={() => {
+                          const key = `${row.id}:withdrawal`;
+                          const raw = amountDrafts[key];
+                          if (raw !== undefined) updateAmount(row.id, "withdrawal", raw);
+                          setAmountDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[key];
+                            return next;
+                          });
+                        }}
                         className="font-ledger w-full rounded px-2 py-1 text-right text-sm text-withdrawal outline-none placeholder:text-muted-foreground/40 focus:bg-withdrawal-muted"
                       />
                     </label>
